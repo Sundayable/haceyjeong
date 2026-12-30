@@ -1,4 +1,7 @@
 import crypto from "crypto";
+import { deliverInquiry, formCheck, formTest, holdInquiry, type HeldReason } from "./site-inquiry";
+
+export { formCheck, formTest };
 
 export interface BotCheckResult {
   blocked: boolean;
@@ -57,7 +60,7 @@ export async function checkBotAndRateLimit(
   req: Request,
   body: Record<string, unknown>,
 ): Promise<BotCheckResult> {
-  const isTest = isAuthorizedTestRequest(req);
+  const isTest = isAuthorizedTestRequest(req) || !!formTest(req);
 
   for (const hp of ["website", "company_website", "_hp"]) {
     const val = body[hp];
@@ -151,12 +154,58 @@ function sanitizeEmail(raw: unknown): string | undefined {
 
 export interface SendFormNotificationOptions {
   req: Request;
+  form?: string;
+  same?: string[];
   siteName: string;
   defaultFrom: string;
   defaultTo: string[];
   subject: string;
   replyTo?: string;
   fields: Array<{ label: string; value: string }>;
+}
+
+export interface HoldBlockedSubmissionOptions {
+  req: Request;
+  form: string;
+  reason?: string;
+  siteName: string;
+  subject: string;
+  replyTo?: string;
+  same: string[];
+  fields: Array<{ label: string; value: string }>;
+}
+
+export function heldReasonFor(reason?: string): HeldReason {
+  if (reason === "too-fast") return "too_fast";
+  if (reason === "bot-phone") return "bot_phone";
+  if (reason === "link-spam") return "link_spam";
+  return "hidden_field";
+}
+
+export async function holdBlockedSubmission(
+  opts: HoldBlockedSubmissionOptions,
+): Promise<{ ok: boolean; saved: boolean }> {
+  const hasVisitorContent = opts.same.some((v) => String(v || "").trim().length > 0);
+  if (!hasVisitorContent) return { ok: true, saved: false };
+  const cleanFields = opts.fields.filter((f) => f.value.trim().length > 0);
+  const text = [
+    `${opts.siteName} — ${opts.subject}`,
+    "",
+    ...cleanFields.map((f) => `${f.label}: ${f.value}`),
+  ].join("\n");
+  const replyTo = sanitizeEmail(opts.replyTo);
+  return holdInquiry({
+    form: opts.form,
+    held: heldReasonFor(opts.reason),
+    same: opts.same,
+    resendKey: process.env.RESEND_API_KEY?.trim(),
+    test: formTest(opts.req),
+    mail: {
+      subject: opts.subject,
+      text,
+      ...(replyTo ? { reply_to: replyTo } : {}),
+    },
+  });
 }
 
 export interface SendFormResult {
@@ -180,6 +229,7 @@ export async function sendFormNotification(
     throw new Error("Refusing to send form notification as dan@sundayable.com");
   }
 
+  const hqTest = formTest(opts.req);
   const isTest = isAuthorizedTestRequest(opts.req);
   const envRecipients = (process.env.FORM_NOTIFY_TO ?? "")
     .split(",")
@@ -190,8 +240,8 @@ export async function sendFormNotification(
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const to = isTest ? testTo : envRecipients.length > 0 ? envRecipients : opts.defaultTo;
-  const subject = isTest ? `[TEST] ${opts.subject}` : opts.subject;
+  const to = isTest && !hqTest ? testTo : envRecipients.length > 0 ? envRecipients : opts.defaultTo;
+  const subject = isTest && !hqTest ? `[TEST] ${opts.subject}` : opts.subject;
   const replyTo = sanitizeEmail(opts.replyTo);
 
   const cleanFields = opts.fields.filter((f) => f.value.trim().length > 0);
@@ -215,6 +265,29 @@ export async function sendFormNotification(
     "",
     ...cleanFields.map((f) => `${f.label}: ${f.value}`),
   ].join("\n");
+
+  if (opts.form && (hqTest || !isTest)) {
+    const sent = await deliverInquiry({
+      form: opts.form,
+      resendKey: apiKey,
+      same: opts.same,
+      test: hqTest,
+      mail: {
+        from,
+        to,
+        subject,
+        html,
+        text,
+        ...(replyTo ? { reply_to: replyTo } : {}),
+      },
+    });
+    return {
+      ok: sent.ok,
+      ...(sent.providerId ? { id: sent.providerId } : {}),
+      ...(sent.error ? { error: sent.error } : {}),
+      testMode: !!hqTest,
+    };
+  }
 
   const payload: Record<string, unknown> = {
     from,
