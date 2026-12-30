@@ -1,20 +1,7 @@
 "use client";
 
 import { useState } from "react";
-
-type FormData = {
-  propertyType: string;
-  neighborhood: string;
-  beds: string;
-  baths: string;
-  sqft: string;
-  yearBuilt: string;
-  condition: string;
-  reason: string;
-  name: string;
-  email: string;
-  phone: string;
-};
+import { submitForm } from "@/lib/submit-form";
 
 type Status = "idle" | "submitting" | "submitted" | "error";
 
@@ -23,16 +10,9 @@ export default function EstimatorForm() {
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const data = Object.fromEntries(
-      new FormData(e.currentTarget).entries(),
-    ) as unknown as FormData;
-    // Optimistic UI: show success immediately. Webhook fires in background.
-    setStatus("submitted");
-    fetch("/api/estimate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    }).catch((err) => console.error("estimate submit failed:", err));
+    const data = Object.fromEntries(new FormData(e.currentTarget).entries());
+    setStatus("submitting");
+    setStatus((await submitForm("/api/estimate", data)) ? "submitted" : "error");
   }
 
   if (status === "submitted") {

@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
+import { submitForm } from "@/lib/submit-form";
 
 type Status = "idle" | "sending" | "success" | "error";
 
@@ -17,14 +18,10 @@ export default function ContactForm() {
       ...Object.fromEntries(new FormData(form).entries()),
       formStartedAt: startedAtRef.current,
     };
-    // Optimistic UI: show success immediately. Webhook fires in background.
-    setStatus("success");
-    form.reset();
-    fetch("/api/contact", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    }).catch((err) => console.error("contact submit failed:", err));
+    setStatus("sending");
+    const ok = await submitForm("/api/contact", data);
+    setStatus(ok ? "success" : "error");
+    if (ok) form.reset();
   }
 
   return (
